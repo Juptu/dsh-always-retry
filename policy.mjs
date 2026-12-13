@@ -116,18 +116,67 @@ export function resolveConfig(input = {}) {
   return Object.freeze({ ...config, retryableCodes: Object.freeze(retryableCodes) });
 }
 
-// The retryPolicy handed to DSH's built-in executor.
+// DSH's *resolved* retryPolicy (what the agent loop carries on the
+// agent/request-error payload and @deepseek-ai/dsh-llm-retry executes) is a
+// FLAT, immutable object: { mode, maxRetries, retryableCodes,
+// initialDelayMs, maxDelayMs, jitterRatio }. The nested `backoff: {...}`
+// shape exists only in provider *configuration* input; resolveRetryPolicy
+// flattens it at route registration. The executor computes the delay from
+// the flat fields (localDelay reads policy.initialDelayMs etc.) and writes
+// it into the durable llm/retry event, so handing it a config-shaped policy
+// with nested backoff makes every delay NaN and the event append throw
+// `session event "llm/retry" carries non-JSON-serializable data`
+// (0.1.0/0.1.1 bug). Always rewrite in resolved shape, preserving the
+// original object's fields.
+
+function finiteOr(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function normalizeCodes(codes) {
+  if (!Array.isArray(codes)) return [];
+  const seen = new Set();
+  for (const code of codes) {
+    if (typeof code === 'string' && code.trim() !== '') seen.add(code.trim().toUpperCase());
+  }
+  return [...seen];
+}
+
+// Rewrite the payload's resolved policy: shallow-copy the original (it is
+// frozen), keep every field it carries (including ones we don't know
+// about), and override only mode / maxRetries / retryableCodes. Backoff
+// fields are filled from config only when the original lacks a finite
+// value; a config-shaped nested `backoff` on the original is read as a
+// fallback source and dropped so the result is pure resolved shape.
+// Non-JSON-serializable top-level values (undefined, functions, symbols,
+// bigints, NaN/Infinity) are dropped so the policyKey / llm/retry event
+// the executor derives from this object always serialize.
+export function rewriteRetryPolicy(config, original) {
+  const source = isPlainObject(original) ? original : {};
+  const nested = isPlainObject(source.backoff) ? source.backoff : {};
+  const policy = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (key === 'backoff') continue;
+    if (value === undefined || typeof value === 'function'
+      || typeof value === 'symbol' || typeof value === 'bigint') continue;
+    if (typeof value === 'number' && !Number.isFinite(value)) continue;
+    policy[key] = value;
+  }
+  policy.mode = 'normal';
+  policy.maxRetries = config.maxRetries === 0 ? UNLIMITED_RETRIES : config.maxRetries;
+  policy.retryableCodes = Object.freeze([
+    ...new Set([...normalizeCodes(source.retryableCodes), ...config.retryableCodes]),
+  ]);
+  policy.initialDelayMs = finiteOr(source.initialDelayMs, finiteOr(nested.initialDelayMs, config.initialDelayMs));
+  policy.maxDelayMs = finiteOr(source.maxDelayMs, finiteOr(nested.maxDelayMs, config.maxDelayMs));
+  policy.jitterRatio = finiteOr(source.jitterRatio, finiteOr(nested.jitterRatio, config.jitterRatio));
+  if (policy.initialDelayMs > policy.maxDelayMs) policy.initialDelayMs = policy.maxDelayMs;
+  return Object.freeze(policy);
+}
+
+// A resolved-shape policy built from config alone (no original to preserve).
 export function buildRetryPolicy(config) {
-  return Object.freeze({
-    mode: 'normal',
-    maxRetries: config.maxRetries === 0 ? UNLIMITED_RETRIES : config.maxRetries,
-    retryableCodes: [...config.retryableCodes],
-    backoff: Object.freeze({
-      initialDelayMs: config.initialDelayMs,
-      maxDelayMs: config.maxDelayMs,
-      jitterRatio: config.jitterRatio,
-    }),
-  });
+  return rewriteRetryPolicy(config, undefined);
 }
 
 // Whether a failure code is eligible under this config. The built-in
@@ -161,9 +210,9 @@ export function backoffDelayMs(config, retry, { retryAfterMs, random = Math.rand
 // downstream recovery listener) reads it; next() then runs the rest of the
 // waterfall unchanged.
 export function createRequestErrorListener(config, { log } = {}) {
-  const policy = buildRetryPolicy(config);
   return function requestError(payload, next) {
     if (config.enabled && payload && typeof payload === 'object') {
+      const policy = rewriteRetryPolicy(config, payload.retryPolicy);
       payload.retryPolicy = policy;
       log?.(`always-retry: retryPolicy overridden (maxRetries=${policy.maxRetries}, codes=${policy.retryableCodes.join(',')})`);
     }

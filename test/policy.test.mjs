@@ -5,6 +5,7 @@ import {
   UNLIMITED_RETRIES,
   resolveConfig,
   buildRetryPolicy,
+  rewriteRetryPolicy,
   isRetryable,
   backoffDelayMs,
   createRequestErrorListener,
@@ -111,11 +112,77 @@ test('listener rewrites payload.retryPolicy then delegates to next()', async () 
   assert.equal(payload.retryPolicy.mode, 'normal');
   assert.equal(payload.retryPolicy.maxRetries, UNLIMITED_RETRIES);
   assert.deepEqual(payload.retryPolicy.retryableCodes, [...DEFAULTS.retryableCodes]);
-  assert.deepEqual(payload.retryPolicy.backoff, {
-    initialDelayMs: DEFAULTS.initialDelayMs,
-    maxDelayMs: DEFAULTS.maxDelayMs,
-    jitterRatio: DEFAULTS.jitterRatio,
+  // Resolved shape is flat: backoff fields live at the top level, no
+  // nested `backoff` object (that was the 0.1.1 llm/retry NaN bug).
+  assert.equal(payload.retryPolicy.backoff, undefined);
+  assert.equal(payload.retryPolicy.initialDelayMs, DEFAULTS.initialDelayMs);
+  assert.equal(payload.retryPolicy.maxDelayMs, DEFAULTS.maxDelayMs);
+  assert.equal(payload.retryPolicy.jitterRatio, DEFAULTS.jitterRatio);
+});
+
+test('regression: frozen resolved policy keeps its fields, delay stays finite and JSON-safe', async () => {
+  // Shape resolveRetryPolicy actually produces and the executor reads:
+  // flat backoff fields, immutable, possibly extra fields we don't know.
+  const original = Object.freeze({
+    mode: 'normal',
+    maxRetries: 5,
+    retryableCodes: Object.freeze(['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'QUOTA']),
+    initialDelayMs: 500,
+    maxDelayMs: 10000,
+    jitterRatio: 0.1,
+    someFutureField: 'keep-me',
   });
+  const listener = createRequestErrorListener(resolveConfig());
+  const payload = { retryPolicy: original, failure: { code: 'PI_AI_ERROR' } };
+  await listener(payload, async () => ({ kind: 'retry' }));
+  const policy = payload.retryPolicy;
+  assert.notEqual(policy, original, 'frozen original is shallow-copied, not mutated');
+  assert.equal(original.maxRetries, 5, 'original untouched');
+  assert.equal(policy.mode, 'normal');
+  assert.equal(policy.maxRetries, UNLIMITED_RETRIES);
+  // Original codes preserved (QUOTA) and plugin whitelist merged in.
+  for (const code of ['QUOTA', 'PI_AI_ERROR', 'UNKNOWN', 'STREAM_CLOSED', 'SERVER']) {
+    assert.ok(policy.retryableCodes.includes(code), code);
+  }
+  // Original finite backoff fields win over plugin config defaults.
+  assert.equal(policy.initialDelayMs, 500);
+  assert.equal(policy.maxDelayMs, 10000);
+  assert.equal(policy.jitterRatio, 0.1);
+  assert.equal(policy.someFutureField, 'keep-me');
+  assert.equal(policy.backoff, undefined);
+  // Executor delay formula over the flat fields must be finite, and the
+  // whole policy must survive a JSON round-trip unchanged (the llm/retry
+  // event / policyKey are derived from it).
+  for (const retry of [1, 2, 5, 50, 1000]) {
+    const exponential = Math.min(policy.initialDelayMs * 2 ** Math.min(retry - 1, 1024), policy.maxDelayMs);
+    const delay = Math.min(exponential * (1 - policy.jitterRatio + 2 * policy.jitterRatio * 0.5), policy.maxDelayMs);
+    assert.ok(Number.isFinite(delay), `delay finite at retry ${retry}`);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(policy)), { ...policy, retryableCodes: [...policy.retryableCodes] });
+});
+
+test('missing/non-finite backoff fields are filled with finite config values', () => {
+  const config = resolveConfig();
+  for (const original of [
+    undefined,
+    { mode: 'always' },
+    { mode: 'normal', maxRetries: 5, initialDelayMs: NaN, maxDelayMs: Infinity, jitterRatio: undefined },
+    { mode: 'normal', maxRetries: 5, backoff: { initialDelayMs: 250, maxDelayMs: 5000, jitterRatio: 0.3 } },
+  ]) {
+    const policy = rewriteRetryPolicy(config, original);
+    for (const key of ['initialDelayMs', 'maxDelayMs', 'jitterRatio', 'maxRetries']) {
+      assert.ok(Number.isFinite(policy[key]), `${key} finite for ${JSON.stringify(original)}`);
+    }
+    assert.equal(policy.backoff, undefined);
+    assert.doesNotThrow(() => JSON.stringify(policy));
+    assert.deepEqual(JSON.parse(JSON.stringify(policy)).maxRetries, UNLIMITED_RETRIES);
+  }
+  const fromNested = rewriteRetryPolicy(config, {
+    mode: 'normal', backoff: { initialDelayMs: 250, maxDelayMs: 5000, jitterRatio: 0.3 },
+  });
+  assert.equal(fromNested.initialDelayMs, 250);
+  assert.equal(fromNested.maxDelayMs, 5000);
+  assert.equal(fromNested.jitterRatio, 0.3);
 });
 
 test('listener overrides even an always-mode provider policy with the whitelist', async () => {

@@ -27,7 +27,9 @@ npm 包 `@juppt/dsh-always-retry` 尚未发布（待发布），发布前请用�
 
 ## 原理
 
-DSH 内置的 `@deepseek-ai/dsh-llm-retry` 在 `agent/request-error` 瀑布上执行供应商自带的 `retryPolicy`（默认 normal 模式、白名单 5 种错误、最多重试 5 次）。本插件在同一瀑布上注册一个 **prepend 监听**，在内置执行器读策略之前把 `payload.retryPolicy` 改写成自己的策略（白名单 + 超大重试预算 + 退避参数），然后 `next()` 放行。
+DSH 内置的 `@deepseek-ai/dsh-llm-retry` 在 `agent/request-error` 瀑布上执行供应商自带的 `retryPolicy`（默认 normal 模式、白名单 5 种错误、最多重试 5 次）。本插件在同一瀑布上注册一个 **prepend 监听**，在内置执行器读策略之前改写 `payload.retryPolicy`：保留原策略的全部字段，只把模式设为 normal、预算换成超大值、白名单并入本插件的错误码，然后 `next()` 放行。
+
+> 0.1.2 修复：0.1.0/0.1.1 把策略整对象替换成配置形状（退避参数嵌套在 `backoff` 里），但执行器读的是解析后的扁平形状（`initialDelayMs`/`maxDelayMs`/`jitterRatio` 在顶层），读不到退避字段算出 NaN 延迟，重试一触发就报 `session event "llm/retry" carries non-JSON-serializable data`。0.1.2 改为保留原策略字段、只覆盖预算与白名单，退避字段缺失或非有限数时才用插件配置补齐。
 
 这样选的原因：
 
@@ -42,9 +44,9 @@ DSH 内置的 `@deepseek-ai/dsh-llm-retry` 在 `agent/request-error` 瀑布上�
 | `enabled` | `true` | 关掉后完全不改写供应商策略 |
 | `maxRetries` | `0` | 重试上限；`0` = 无限（实际预算 1,000,000 次） |
 | `retryableCodes` | `EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, PI_AI_ERROR, UNKNOWN, STREAM_CLOSED` | 哪些错误码才重试；想让额度耗尽也等下去就加上 `QUOTA` |
-| `initialDelayMs` | `1000` | 首次重试前等待（毫秒），之后指数增长 |
-| `maxDelayMs` | `60000` | 单次等待上限；供应商 `Retry-After` 超过这个值时内置执行器会放弃，所以别设太小 |
-| `jitterRatio` | `0.2` | 退避抖动比例（0–1），避免和别人同步重试 |
+| `initialDelayMs` | `1000` | 退避首次等待（毫秒）；仅当供应商策略缺失/无效时用此值补齐，供应商已有的退避参数保留不变 |
+| `maxDelayMs` | `60000` | 单次等待上限，同上仅作补齐；注意供应商 `Retry-After` 超过其策略的 `maxDelayMs` 时内置执行器会放弃重试 |
+| `jitterRatio` | `0.2` | 退避抖动比例（0–1），同上仅作补齐 |
 
 ## 注意事项
 
