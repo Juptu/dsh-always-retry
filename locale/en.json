@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "description": "Retry failed model requests (rate limit, 5xx, timeout, transport, empty response, generic relay upstream_error) until they succeed — unlimited by default, configurable cap, error-code whitelist and backoff. No per-provider retryPolicy editing. Auth and invalid-request errors still fail fast.",
+    "title": "Always Retry"
+  }
+}

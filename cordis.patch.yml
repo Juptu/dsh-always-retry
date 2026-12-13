@@ -1,0 +1,22 @@
+# dsh-always-retry: rewrite every provider's retryPolicy at request-error
+# time so transient model-request failures retry without the built-in
+# 5-retry budget. Defaults are unlimited; edit config here or in
+# Settings -> Plugins. maxRetries: 0 means unlimited.
+- insert:
+    - id: always-retry
+      name: '@juppt/dsh-always-retry'
+      config:
+        enabled: true
+        maxRetries: 0
+        retryableCodes:
+          - EMPTY_RESPONSE
+          - RATE_LIMIT
+          - SERVER
+          - TIMEOUT
+          - TRANSPORT
+          - PI_AI_ERROR
+          - UNKNOWN
+          - STREAM_CLOSED
+        initialDelayMs: 1000
+        maxDelayMs: 60000
+        jitterRatio: 0.2

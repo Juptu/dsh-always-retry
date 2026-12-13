@@ -1,0 +1,38 @@
+{
+  "description": "DSH 无限重试：模型请求遇到限流、5xx、超时、断连、空响应及中转站泛型 upstream_error（PI_AI_ERROR/UNKNOWN/STREAM_CLOSED）时自动重试直到成功（可配置上限与错误白名单），不用手改每个供应商的 retryPolicy。",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.4.0-0"
+  },
+  "exports": {
+    ".": "./host.mjs",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "host.mjs",
+    "index.mjs",
+    "policy.mjs",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "name": "@juppt/dsh-always-retry",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Juptu/dsh-always-retry.git"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "type": "module",
+  "version": "0.1.1"
+}
